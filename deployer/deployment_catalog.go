@@ -131,7 +131,7 @@ func listDeployedSites(ctx context.Context, pagesDir, domain string, key []byte)
 		if !owner.IsDir() {
 			continue
 		}
-		if _, err := validateComponent("owner", owner.Name()); err != nil {
+		if _, err := validateComponent("owner", owner.Name(), false); err != nil {
 			continue
 		}
 		entries, err := os.ReadDir(filepath.Join(pagesDir, owner.Name()))

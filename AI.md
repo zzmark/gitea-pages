@@ -30,7 +30,8 @@ supersedes the early prototype design.
   token or establish repository identity.
 - Resolve the hook scope and repository through the Gitea API. Canonical Gitea
   metadata—not the payload's owner, repository ID, clone URL, or visibility
-  field—is authoritative.
+  field—is authoritative. A deleted repository can no longer be fetched, so its
+  removal relies on the authenticated hook scope matching the payload owner.
 - Treat checked-out repository content as hostile static data: reject unsafe
   site targets and clone transports, prevent symlinks, strip Git metadata and
   executable permissions, apply size/time/concurrency limits, and publish only

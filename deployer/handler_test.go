@@ -26,6 +26,20 @@ type recordingDeployments struct {
 	removeErr   error
 }
 
+type recordingStatusReporter struct {
+	mu   sync.Mutex
+	repo VerifiedRepository
+	sha  string
+	n    int
+}
+
+func (r *recordingStatusReporter) ReportDeploymentSuccess(_ context.Context, repo VerifiedRepository, sha string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.repo, r.sha, r.n = repo, sha, r.n+1
+	return nil
+}
+
 func (d *recordingDeployments) Deploy(_ context.Context, repo VerifiedRepository, target SiteTarget) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -149,6 +163,22 @@ func TestHandleWebhookDeploysCanonicalRepositoryAndIgnoresPayloadCloneURL(t *tes
 	}
 }
 
+func TestHandleWebhookReportsSuccessfulDeploymentStatus(t *testing.T) {
+	principal := HookPrincipal{Username: "alice", ScopeType: ScopeUser, ScopeName: "alice"}
+	fixture := newWebhookHandlerFixture(t, principal, canonicalRepository(7, "alice", "site", "", true))
+	reporter := &recordingStatusReporter{}
+	fixture.deployer.SetCommitStatusReporter(reporter)
+	body := webhookBody(t, "refs/heads/gh-pages", "abc123", "alice", "site", 7, "")
+
+	response := dispatchWebhook(t, fixture.deployer, signedHookRequest(body, fixture.credential.Key, fixture.credential.Secret, "delivery-status"), "push")
+	if response.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d", response.Code, http.StatusOK)
+	}
+	if reporter.n != 1 || reporter.sha != "abc123" || reporter.repo.Name != "site" {
+		t.Fatalf("status report = %#v, want one report for site@abc123", reporter)
+	}
+}
+
 // This end-to-end handler regression uses the bcr root-site repository name
 // with the complete configured Pages domain. It fails if root-site validation
 // turns this valid authenticated webhook into a 400 response.
@@ -182,6 +212,37 @@ func TestHandleWebhookRemovesVerifiedGhPagesDelete(t *testing.T) {
 	}
 	if got := fixture.deployments.removalCount(); got != 1 {
 		t.Fatalf("removal count = %d, want 1", got)
+	}
+}
+
+func TestHandleWebhookRemovesSiteWhenRepositoryIsDeleted(t *testing.T) {
+	principal := HookPrincipal{Username: "alice", ScopeType: ScopeUser, ScopeName: "alice"}
+	fixture := newWebhookHandlerFixture(t, principal, canonicalRepository(7, "alice", "site", "", false))
+	body := []byte(`{"action":"delete","repository":{"id":7,"name":"site","owner":{"username":"alice"}}}`)
+
+	response := dispatchWebhook(t, fixture.deployer, signedHookRequest(body, fixture.credential.Key, fixture.credential.Secret, "delivery-repository-delete"), "repository")
+	if got, want := response.Code, http.StatusOK; got != want {
+		t.Fatalf("status = %d, want %d: %s", got, want, response.Body.String())
+	}
+	if got := fixture.deployments.removalCount(); got != 1 {
+		t.Fatalf("removal count = %d, want 1", got)
+	}
+	if got, want := fixture.deployments.removals[0].Path(), filepath.Join(fixture.deployer.config.PagesDir, "alice", "site"); got != want {
+		t.Fatalf("removal target = %q, want %q", got, want)
+	}
+}
+
+func TestHandleWebhookRejectsRepositoryDeletionOutsideHookScope(t *testing.T) {
+	principal := HookPrincipal{Username: "alice", ScopeType: ScopeUser, ScopeName: "alice"}
+	fixture := newWebhookHandlerFixture(t, principal, canonicalRepository(7, "alice", "site", "", false))
+	body := []byte(`{"action":"delete","repository":{"id":8,"name":"other","owner":{"username":"bob"}}}`)
+
+	response := dispatchWebhook(t, fixture.deployer, signedHookRequest(body, fixture.credential.Key, fixture.credential.Secret, "delivery-repository-delete-cross-scope"), "repository")
+	if got, want := response.Code, http.StatusForbidden; got != want {
+		t.Fatalf("status = %d, want %d: %s", got, want, response.Body.String())
+	}
+	if got := fixture.deployments.removalCount(); got != 0 {
+		t.Fatalf("removal count = %d, want 0", got)
 	}
 }
 

@@ -17,12 +17,26 @@ type DeploymentExecutor interface {
 	Remove(context.Context, SiteTarget) error
 }
 
+// CommitStatusReporter publishes the result after the site is fully deployed.
+type CommitStatusReporter interface {
+	ReportDeploymentSuccess(context.Context, VerifiedRepository, string) error
+}
+
 // Deployer handles authenticated webhook requests and deployment.
 type Deployer struct {
 	config             *Config
 	hookStore          HookStore
 	repositoryVerifier RepositoryVerifier
 	deployments        DeploymentExecutor
+	statusReporter     CommitStatusReporter
+}
+
+// SetCommitStatusReporter enables best-effort CI status reporting. It is a
+// setter to keep existing embedders and tests source-compatible.
+func (d *Deployer) SetCommitStatusReporter(reporter CommitStatusReporter) {
+	if d != nil {
+		d.statusReporter = reporter
+	}
 }
 
 // NewWebhookDeployer constructs the webhook handler. Its
@@ -60,7 +74,18 @@ func (d *Deployer) HandleWebhook(w http.ResponseWriter, r *http.Request) {
 		writeWebhookError(w, err)
 		return
 	}
-	repository, err := d.repositoryVerifier.Verify(r.Context(), authenticated.Principal, payload.Repository)
+	repositoryDelete := (payload.Kind == "repository" && payload.Action == "delete") || (payload.Kind == "delete" && payload.RefType == "repository")
+	var repository *VerifiedRepository
+	if repositoryDelete {
+		deletedVerifier, ok := d.repositoryVerifier.(DeletedRepositoryVerifier)
+		if !ok {
+			writeWebhookError(w, ErrRepositoryAccess)
+			return
+		}
+		repository, err = deletedVerifier.VerifyDeleted(r.Context(), authenticated.Principal, payload.Repository)
+	} else {
+		repository, err = d.repositoryVerifier.Verify(r.Context(), authenticated.Principal, payload.Repository)
+	}
 	if err != nil {
 		logWebhookRepositoryFailure(err)
 		writeWebhookError(w, err)
@@ -72,13 +97,13 @@ func (d *Deployer) HandleWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if !IsGhPagesBranch(payload.Ref) && !(payload.Kind == "delete" && payload.Ref == "gh-pages") {
+	if repositoryDelete {
+		err = d.deployments.Remove(r.Context(), target)
+	} else if !IsGhPagesBranch(payload.Ref) && !(payload.Kind == "delete" && payload.Ref == "gh-pages") {
 		w.WriteHeader(http.StatusOK)
 		_, _ = fmt.Fprintln(w, "Ignored: not gh-pages branch")
 		return
-	}
-
-	if payload.Kind == "delete" {
+	} else if payload.Kind == "delete" {
 		if payload.RefType != "branch" {
 			w.WriteHeader(http.StatusOK)
 			_, _ = fmt.Fprintln(w, "Ignored: not a branch")
@@ -89,6 +114,12 @@ func (d *Deployer) HandleWebhook(w http.ResponseWriter, r *http.Request) {
 		err = d.deployments.Remove(r.Context(), target)
 	} else {
 		err = d.deployments.Deploy(r.Context(), *repository, target)
+		if err == nil && d.statusReporter != nil && payload.After != "" {
+			if statusErr := d.statusReporter.ReportDeploymentSuccess(r.Context(), *repository, payload.After); statusErr != nil {
+				// Keep API response bodies and repository metadata out of logs.
+				log.Printf("Commit deployment status update failed")
+			}
+		}
 	}
 	if err != nil {
 		log.Printf("Webhook deployment failed for %q: %v", repository.Owner+"/"+repository.Name, err)
@@ -97,7 +128,7 @@ func (d *Deployer) HandleWebhook(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.WriteHeader(http.StatusOK)
-	if payload.Kind == "delete" || payload.After == deletedGitReference {
+	if repositoryDelete || payload.Kind == "delete" || payload.After == deletedGitReference {
 		log.Printf("Webhook removed site %q", repository.Owner+"/"+repository.Name)
 		_, _ = fmt.Fprintln(w, "Site removed successfully")
 		return
@@ -159,19 +190,49 @@ func logWebhookRepositoryFailure(err error) {
 }
 
 func writeWebhookError(w http.ResponseWriter, err error) {
+	if apiErr := giteaAPIError(err); apiErr != nil {
+		status, code := http.StatusBadGateway, "gitea_api_error"
+		switch apiErr.StatusCode {
+		case http.StatusUnauthorized:
+			code = "gitea_token_rejected"
+		case http.StatusForbidden:
+			status, code = http.StatusForbidden, "gitea_repository_forbidden"
+		case http.StatusNotFound:
+			status, code = http.StatusNotFound, "gitea_repository_not_found"
+		}
+		http.Error(w, fmt.Sprintf(`{"error":"%s","gitea_status":%d}`, code, apiErr.StatusCode), status)
+		return
+	}
 	switch {
+	case errors.Is(err, ErrRepositoryAccess):
+		http.Error(w, `{"error":"oauth_token_unavailable"}`, http.StatusServiceUnavailable)
+		return
 	case errors.Is(err, ErrPayloadTooLarge):
 		http.Error(w, "Payload too large", http.StatusRequestEntityTooLarge)
 	case errors.Is(err, ErrInvalidAuthorization), errors.Is(err, ErrMissingDeliveryID),
 		errors.Is(err, ErrMissingSignature), errors.Is(err, ErrUnknownHook),
 		errors.Is(err, ErrInvalidSignature), errors.Is(err, ErrReplay):
-		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+		code := "webhook_unauthorized"
+		if errors.Is(err, ErrInvalidSignature) {
+			code = "invalid_signature"
+		}
+		if errors.Is(err, ErrReplay) {
+			code = "webhook_replay"
+		}
+		http.Error(w, fmt.Sprintf(`{"error":"%s"}`, code), http.StatusUnauthorized)
 	case errors.Is(err, ErrUnsupportedWebhook), errors.Is(err, ErrMalformedWebhook),
 		errors.Is(err, ErrInvalidPathComponent), errors.Is(err, ErrUnsafeSiteTarget):
-		http.Error(w, "Bad request", http.StatusBadRequest)
+		http.Error(w, `{"error":"webhook_bad_request"}`, http.StatusBadRequest)
 	case errors.Is(err, ErrRepositoryMismatch), errors.Is(err, ErrRepositoryOutOfScope),
-		errors.Is(err, ErrUntrustedCloneURL), errors.Is(err, ErrUntrustedRepositoryAPI), errors.Is(err, ErrRepositoryAccess):
-		http.Error(w, "Repository forbidden", http.StatusForbidden)
+		errors.Is(err, ErrUntrustedCloneURL), errors.Is(err, ErrUntrustedRepositoryAPI):
+		code := "repository_forbidden"
+		if errors.Is(err, ErrRepositoryMismatch) {
+			code = "repository_mismatch"
+		}
+		if errors.Is(err, ErrRepositoryOutOfScope) {
+			code = "repository_out_of_scope"
+		}
+		http.Error(w, fmt.Sprintf(`{"error":"%s"}`, code), http.StatusForbidden)
 	case errors.Is(err, ErrRepositoryTooLarge):
 		http.Error(w, "Repository too large", http.StatusRequestEntityTooLarge)
 	case errors.Is(err, ErrSiteTooLarge):
@@ -181,8 +242,16 @@ func writeWebhookError(w http.ResponseWriter, err error) {
 		http.Error(w, "Deployment capacity exhausted", http.StatusTooManyRequests)
 	default:
 		log.Printf("Webhook handling failed: %v", err)
-		http.Error(w, "Internal server error", http.StatusInternalServerError)
+		http.Error(w, `{"error":"internal_error"}`, http.StatusInternalServerError)
 	}
+}
+
+func giteaAPIError(err error) *GiteaAPIError {
+	var target *GiteaAPIError
+	if errors.As(err, &target) {
+		return target
+	}
+	return nil
 }
 
 // IsGhPagesBranch identifies the deployment branch for push events.

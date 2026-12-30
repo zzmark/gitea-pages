@@ -9,7 +9,7 @@
 
 ## Build, Test, and Development Commands
 
-Use the Go version pinned in `.github/workflows/security.yml` (currently 1.26.7). Run shell checks on Linux or WSL with Docker available.
+Use the Go version pinned in `.github/workflows/security.yml` (currently 1.26.9). Run shell checks on Linux or WSL with Docker available.
 
 From `deployer/`:
 

@@ -46,7 +46,7 @@ func (c *GiteaClient) IsAdministrator(ctx context.Context, username string) (boo
 // ListScopeRepositories requests every page, even when the server clamps the
 // requested page size. List responses never choose clone URLs or credentials.
 func (c *GiteaClient) ListScopeRepositories(ctx context.Context, principal HookPrincipal) ([]RepoInfo, error) {
-	if _, err := validateComponent("scope", principal.ScopeName); err != nil {
+	if _, err := validateComponent("scope", principal.ScopeName, false); err != nil {
 		return nil, err
 	}
 	path := "/user/repos"

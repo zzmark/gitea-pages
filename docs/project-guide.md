@@ -113,7 +113,7 @@ flowchart LR
     H -->|后续投递| W[/webhook]
 ```
 
-OAuth scope 默认包含 `read:user`、`write:user`、`read:repository`，并在 `PAGES_ENABLE_ORGANIZATION_HOOKS=true` 时包含 `write:organization`。组织 hook 使用已授权的组织管理员 token 池；可按安装策略关闭组织 hook。访问令牌、刷新令牌及 OAuth 客户端密钥保存在 SQLite；会话签名值由服务首次启动时生成并保存于同一数据库。
+OAuth scope 默认包含 `read:user`、`write:user`、`read:repository`、`write:repository`（回报 commit 部署状态），并在 `PAGES_ENABLE_ORGANIZATION_HOOKS=true` 时包含 `write:organization`。组织 hook 使用已授权的组织管理员 token 池；可按安装策略关闭组织 hook。访问令牌、刷新令牌及 OAuth 客户端密钥保存在 SQLite；会话签名值由服务首次启动时生成并保存于同一数据库。
 
 ## 5. 代码与目录地图
 
@@ -182,7 +182,7 @@ Go 服务使用标准库 HTTP 服务和 `modernc.org/sqlite`（纯 Go SQLite 驱
 
 ## 8. 如何构建、验证和继续阅读
 
-Go 版本以 PR 检查工作流固定的 **1.26.7** 为准。PR 运行测试和检测；推送 `main` 或任意 tag 运行镜像发布。`main` 额外发布 `latest`，tag 若不符合 Docker 标签格式，会生成带哈希后缀的安全标签。在 Linux 或 WSL 中运行文件系统与 Docker 检查：
+Go 版本以 PR 检查工作流固定的 **1.26.9** 为准。PR 运行测试和检测；推送 `main` 或任意 tag 运行镜像发布。`main` 额外发布 `latest`，tag 若不符合 Docker 标签格式，会生成带哈希后缀的安全标签。在 Linux 或 WSL 中运行文件系统与 Docker 检查：
 
 ```bash
 cd deployer

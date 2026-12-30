@@ -17,6 +17,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -46,10 +47,11 @@ type UserToken struct {
 
 // OAuthHandler handles OAuth2 authentication
 type OAuthHandler struct {
-	config     *OAuthConfig
-	store      *TokenStore
-	webhookURL string
-	secret     string
+	config       *OAuthConfig
+	store        *TokenStore
+	webhookURL   string
+	secret       string
+	refreshLocks sync.Map // Per-user locks shared by scheduled and request refreshes.
 }
 
 // NewOAuthHandler creates a new OAuth handler
@@ -196,7 +198,7 @@ func (h *OAuthHandler) HandleAuthorize(w http.ResponseWriter, r *http.Request) {
 		authURL = h.config.AuthURL // fallback
 	}
 
-	scopes := []string{"read:user", "write:user", "read:repository"}
+	scopes := []string{"read:user", "write:user", "read:repository", "write:repository"}
 	if !h.config.DisableOrganizationHooks {
 		scopes = append(scopes, "write:organization")
 	}
@@ -286,7 +288,11 @@ func (h *OAuthHandler) HandleCallback(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Failed to save token", http.StatusInternalServerError)
 		return
 	}
-	if err := h.store.Set(userToken.Username, userToken); err != nil {
+	lock := h.tokenRefreshLock(userToken.Username)
+	lock.Lock()
+	err = h.store.Set(userToken.Username, userToken)
+	lock.Unlock()
+	if err != nil {
 		log.Printf("Failed to persist OAuth token: %v", err)
 		http.Error(w, "Failed to save token", http.StatusInternalServerError)
 		return
@@ -442,8 +448,17 @@ func (h *OAuthHandler) refreshAccessToken(refreshToken string) (*OAuthTokenRespo
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		log.Printf("Token refresh failed: status %d", resp.StatusCode)
-		return nil, fmt.Errorf("token refresh failed: status %d", resp.StatusCode)
+		var failure struct {
+			Error string `json:"error"`
+		}
+		_ = json.Unmarshal(bodyBytes, &failure)
+		// Only log recognized OAuth codes; upstream descriptions may contain secrets.
+		code := "unknown_error"
+		switch failure.Error {
+		case "invalid_request", "invalid_client", "invalid_grant", "unauthorized_client", "unsupported_grant_type", "invalid_scope", "server_error", "temporarily_unavailable":
+			code = failure.Error
+		}
+		return nil, fmt.Errorf("token refresh failed: status %d, oauth_error=%s", resp.StatusCode, code)
 	}
 
 	var token OAuthTokenResponse
@@ -451,8 +466,72 @@ func (h *OAuthHandler) refreshAccessToken(refreshToken string) (*OAuthTokenRespo
 		return nil, err
 	}
 
-	log.Printf("Token refreshed successfully")
+	if token.AccessToken == "" || token.ExpiresIn < 0 {
+		return nil, errors.New("invalid token refresh response")
+	}
 	return &token, nil
+}
+
+const tokenRefreshInterval = time.Minute
+const tokenRefreshLeeway = 5 * time.Minute
+
+func (h *OAuthHandler) tokenRefreshLock(username string) *sync.Mutex {
+	lock, _ := h.refreshLocks.LoadOrStore(strings.ToLower(username), &sync.Mutex{})
+	return lock.(*sync.Mutex)
+}
+
+// usableAccessToken reloads under the per-user lock so refresh-token rotation
+// cannot race between webhook requests, the scheduler and authorization saves.
+func (h *OAuthHandler) usableAccessToken(username string) (string, error) {
+	lock := h.tokenRefreshLock(username)
+	lock.Lock()
+	defer lock.Unlock()
+	token := h.store.Get(username)
+	if token == nil || token.AccessToken == "" {
+		return "", errors.New("token missing; authorization required")
+	}
+	now := time.Now()
+	if !token.ExpiresAt.IsZero() && token.ExpiresAt.After(now.Add(tokenRefreshLeeway)) {
+		return token.AccessToken, nil
+	}
+	// Unknown expiry is rechecked periodically, not assumed to last forever.
+	if token.ExpiresAt.IsZero() && token.CreatedAt.Add(tokenRefreshInterval).After(now) {
+		return token.AccessToken, nil
+	}
+	valid := token.ExpiresAt.IsZero() || token.ExpiresAt.After(now)
+	if token.RefreshToken == "" {
+		if valid {
+			return token.AccessToken, nil
+		}
+		return "", errors.New("token expired and refresh token missing; authorization required")
+	}
+	newToken, err := h.refreshAccessToken(token.RefreshToken)
+	if err != nil {
+		log.Printf("OAuth refresh failed for %s: %v", username, err)
+		if !token.ExpiresAt.IsZero() && token.ExpiresAt.After(time.Now()) {
+			return token.AccessToken, nil
+		}
+		return "", err
+	}
+	expiresAt := time.Time{}
+	if newToken.ExpiresIn > 0 {
+		expiresAt = now.Add(time.Duration(newToken.ExpiresIn) * time.Second)
+	}
+	err = h.store.UpdateToken(username, func(updated UserToken) UserToken {
+		updated.AccessToken = newToken.AccessToken
+		updated.TokenType = newToken.TokenType
+		if newToken.RefreshToken != "" {
+			updated.RefreshToken = newToken.RefreshToken
+		}
+		updated.CreatedAt = now
+		updated.ExpiresAt = expiresAt
+		return updated
+	})
+	if err != nil {
+		return "", fmt.Errorf("persist refreshed token: %w", err)
+	}
+	log.Printf("OAuth token refreshed for %s (expires_at=%s, expires_in=%d)", username, expiresAt.Format(time.RFC3339), newToken.ExpiresIn)
+	return newToken.AccessToken, nil
 }
 
 // RefreshAllTokens refreshes all stored tokens proactively
@@ -464,60 +543,9 @@ func (h *OAuthHandler) RefreshAllTokens() {
 
 	users := h.store.List()
 	for _, username := range users {
-		token := h.store.Get(username)
-		if token == nil {
-			continue
+		if _, err := h.usableAccessToken(username); err != nil {
+			log.Printf("OAuth token unavailable for %s: %v", username, err)
 		}
-
-		// Skip if no refresh token available
-		if token.RefreshToken == "" {
-			log.Printf("No refresh token for %s, user needs to re-authorize", username)
-			continue
-		}
-
-		// Renew shortly before expiry. Gitea's default access-token lifetime is
-		// one hour, so a seven-day window would refresh on every check.
-		shouldRefresh := false
-		if token.ExpiresAt.IsZero() {
-			// If the provider omitted expires_in, refresh at a bounded cadence.
-			shouldRefresh = time.Since(token.CreatedAt) >= 30*time.Minute
-		} else if time.Now().Add(15 * time.Minute).After(token.ExpiresAt) {
-			shouldRefresh = true
-		}
-
-		if !shouldRefresh {
-			continue
-		}
-
-		log.Printf("Proactively refreshing token for %s (expires at %s)", username, token.ExpiresAt.Format("2006-01-02 15:04:05"))
-
-		newToken, err := h.refreshAccessToken(token.RefreshToken)
-		if err != nil {
-			log.Printf("Failed to refresh token for %s: %v", username, err)
-			// Keep the grant and retry on the next check. Only a revoked or
-			// expired refresh token requires another browser authorization.
-			continue
-		}
-		if newToken.AccessToken == "" || newToken.ExpiresIn <= 0 {
-			log.Printf("Failed to refresh token for %s: incomplete token response", username)
-			continue
-		}
-
-		if err := h.store.UpdateToken(username, func(updated UserToken) UserToken {
-			updated.AccessToken = newToken.AccessToken
-			updated.TokenType = newToken.TokenType
-			if newToken.RefreshToken != "" {
-				updated.RefreshToken = newToken.RefreshToken
-			}
-			updated.ExpiresAt = time.Now().Add(time.Duration(newToken.ExpiresIn) * time.Second)
-			updated.CreatedAt = time.Now()
-			return updated
-		}); err != nil {
-			log.Printf("Failed to persist refreshed token for %s: %v", username, err)
-			continue
-		}
-
-		log.Printf("Token refreshed successfully for %s", username)
 	}
 }
 
@@ -869,6 +897,24 @@ func (h *OAuthHandler) registerScopedHook(token string, principal HookPrincipal)
 	if err != nil {
 		return err
 	}
+	for _, existing := range existingHooks {
+		if existing.Active && existing.Config.ContentType == "json" && existing.BranchFilter == "gh-pages" && hasWebhookEvents(existing.Events) {
+			const prefix = "Gitea-Pages "
+			if strings.HasPrefix(existing.AuthorizationHeader, prefix) {
+				keyBytes, decodeErr := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(existing.AuthorizationHeader, prefix))
+				if decodeErr == nil {
+					credential, getErr := h.store.GetHook(ctx, string(keyBytes))
+					if getErr == nil && credential != nil && credential.GiteaHookID == existing.ID && credential.Principal() == principal {
+						if principal.ScopeType == ScopeOrganization {
+							_ = h.store.PutOrganizationHookAuthorizer(ctx, principal.ScopeName, principal.Username, credential.Key)
+						}
+						log.Printf("Reusing valid existing webhook %d for %s", existing.ID, principal.ScopeName)
+						return nil
+					}
+				}
+			}
+		}
+	}
 
 	credential, err := createHookCredential(principal)
 	if err != nil {
@@ -903,6 +949,22 @@ func (h *OAuthHandler) registerScopedHook(token string, principal HookPrincipal)
 	return nil
 }
 
+func hasWebhookEvents(events []string) bool {
+	var push, del, repository bool
+	for _, event := range events {
+		if event == "push" {
+			push = true
+		}
+		if event == "delete" {
+			del = true
+		}
+		if event == "repository" {
+			repository = true
+		}
+	}
+	return push && del && repository
+}
+
 func (h *OAuthHandler) hookPayload(credential HookCredential) map[string]interface{} {
 	return map[string]interface{}{
 		"name": hookDisplayName(credential.Principal()),
@@ -912,7 +974,7 @@ func (h *OAuthHandler) hookPayload(credential HookCredential) map[string]interfa
 			"content_type": "json",
 			"secret":       string(credential.Secret),
 		},
-		"events":               []string{"push", "delete"},
+		"events":               []string{"push", "delete", "repository"},
 		"active":               true,
 		"branch_filter":        "gh-pages",
 		"authorization_header": "Gitea-Pages " + base64.RawURLEncoding.EncodeToString([]byte(credential.Key)),
@@ -932,7 +994,7 @@ func (h *OAuthHandler) findScopedHooks(token string, principal HookPrincipal) ([
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, nil
+		return nil, fmt.Errorf("list existing webhooks: HTTP %d", resp.StatusCode)
 	}
 	var hooks []webhookInfo
 	if err := json.NewDecoder(resp.Body).Decode(&hooks); err != nil {

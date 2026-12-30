@@ -124,3 +124,23 @@ func TestControlAppSwitchTargetClearsOldGrant(t *testing.T) {
 		t.Fatal("old target grant retained")
 	}
 }
+
+func TestBuildWiresTokenRefreshAndCommitStatus(t *testing.T) {
+	store := newTestTokenStoreAt(t, t.TempDir())
+	defer store.Close()
+	config := &Config{
+		Domain: "pages.test", PagesDir: t.TempDir(), GiteaAPIURL: "https://gitea.test", OAuthClientID: "client", OAuthClientSecret: "secret",
+		CloneTimeout: time.Minute, AcquireTimeout: time.Second, MaxSiteSizeMB: 1, MaxRepositorySizeMB: 1, MaxConcurrentDeploys: 1,
+	}
+	app := &controlApp{base: config, store: store}
+	runtime, err := app.build(settingsFromConfig(config))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if runtime.deployer.statusReporter == nil {
+		t.Error("deployer has no commit status reporter")
+	}
+	if verifier := runtime.deployer.repositoryVerifier.(*GiteaRepositoryVerifier); verifier.oauthHandler == nil || verifier.oauthHandler != runtime.oauth {
+		t.Error("repository verifier cannot refresh tokens through the active OAuth handler")
+	}
+}

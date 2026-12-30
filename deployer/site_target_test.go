@@ -48,7 +48,7 @@ func TestRootRepositoryMatchIsExact(t *testing.T) {
 
 func TestNewSiteTargetUsesOnlyExactRootRepositoryNames(t *testing.T) {
 	root := t.TempDir()
-	for _, repo := range []string{"alice", "ALICE.EXAMPLE.COM"} {
+	for _, repo := range []string{"alice", "alice.example.com"} {
 		target, err := NewSiteTarget(root, "Alice", repo, "Example.COM")
 		if err != nil {
 			t.Fatalf("NewSiteTarget(%q): %v", repo, err)
@@ -59,6 +59,23 @@ func TestNewSiteTargetUsesOnlyExactRootRepositoryNames(t *testing.T) {
 		if got, want := target.Path(), filepath.Join(root, "alice", "_root"); got != want {
 			t.Fatalf("target path = %q, want %q", got, want)
 		}
+	}
+}
+
+func TestNewSiteTargetNormalizesOwnerAndDomainButPreservesRepositoryCase(t *testing.T) {
+	target, err := NewSiteTarget(t.TempDir(), "Alice", "Site", "Example.COM")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := target.Path(), filepath.Join(target.root, "alice", "Site"); got != want {
+		t.Fatalf("target path = %q, want %q", got, want)
+	}
+	other, err := NewSiteTarget(target.root, "alice", "site", "example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := other.Path(), filepath.Join(target.root, "alice", "site"); got != want {
+		t.Fatalf("case-sensitive repository path = %q, want %q", got, want)
 	}
 }
 
@@ -379,5 +396,18 @@ func TestAtomicReplaceLeavesLiveSiteUntouchedWhenExchangeFails(t *testing.T) {
 	}
 	if contents, err := os.ReadFile(filepath.Join(staging, "index.html")); err != nil || string(contents) != "new" {
 		t.Fatalf("staging site changed after failed install: %q, %v", contents, err)
+	}
+}
+
+func TestSiteTargetMixedCaseOwnerKeepsRootSite(t *testing.T) {
+	root := t.TempDir()
+	for _, repo := range []string{"Alice", "alice", "Alice.pages.example.com", "alice.pages.example.com"} {
+		target, err := NewSiteTarget(root, "Alice", repo, "pages.example.com")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !target.IsRoot() || target.Path() != filepath.Join(root, "alice", "_root") {
+			t.Errorf("repository %q selected %q, want the root site", repo, target.Path())
+		}
 	}
 }

@@ -20,7 +20,7 @@ New to the codebase? Start with the [Chinese project guide](docs/project-guide.m
 ### Features
 
 - **Zero User Action**: Push to `gh-pages` branch → automatic deployment
-- **Automatic Cleanup**: Delete `gh-pages` branch → site automatically removed
+- **Automatic Cleanup**: Delete `gh-pages` branch or repository → site automatically removed
 - **Wildcard Domain Routing**: `username.pages.yourdomain.com` and `username.pages.yourdomain.com/repo`
 - **Security Hardened**: Non-root containers, symlink blocking, path traversal protection
 - **Private Repo Support**: OAuth2 user authorization
@@ -125,6 +125,7 @@ When users authorize Gitea Pages, the following permissions are requested:
 | Read User Info | `read:user` | Get username to identify site ownership |
 | Manage User Settings | `write:user` | Register a personal-scope webhook |
 | Read Repositories | `read:repository` | Clone repository code for deployment |
+| Update Repository Statuses | `write:repository` | Report successful Pages deployments on commits |
 | Manage Organization Webhooks | `write:organization` | Automatically register organization hooks through the approved administrator token pool |
 
 Users can revoke authorization anytime in Gitea **Settings → Applications → OAuth2 Applications**.
@@ -289,7 +290,7 @@ MIT License
 ### 功能特性
 
 - **零用户操作**：推送代码到 `gh-pages` 分支 → 自动部署
-- **自动清理**：删除 `gh-pages` 分支 → 自动删除站点
+- **自动清理**：删除 `gh-pages` 分支或仓库 → 自动删除站点
 - **泛域名路由**：支持 `username.pages.yourdomain.com` 和 `username.pages.yourdomain.com/repo`
 - **安全加固**：非 root 容器、阻止软链接、路径遍历防护
 - **私有仓库支持**：OAuth2 用户授权
@@ -387,6 +388,7 @@ Deployer 会将 OAuth 授权保存在 SQLite 数据卷中，并在访问令牌�
 | 读取用户信息 | `read:user` | 获取用户名以标识站点所有权 |
 | 管理用户设置 | `write:user` | 注册个人范围的 webhook |
 | 读取仓库 | `read:repository` | 克隆仓库代码进行部署 |
+| 更新仓库状态 | `write:repository` | 在提交上报告 Pages 部署成功状态 |
 | 管理组织 Webhook | `write:organization` | 通过已批准的管理员 token 池自动注册组织 webhook |
 
 用户可随时在 Gitea **设置 → 应用 → OAuth2 应用** 中撤销授权。

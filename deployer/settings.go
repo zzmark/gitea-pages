@@ -172,10 +172,12 @@ func (a *controlApp) build(settings RuntimeSettings) (*appRuntime, error) {
 	}
 	service := NewDeploymentService(c)
 	rt.deployer = NewWebhookDeployer(c, a.store, verifier, service)
+	rt.deployer.SetCommitStatusReporter(NewGiteaCommitStatusReporter(c.GiteaAPIURL))
 	web.scanner = NewPagesScanner(c, a.store, verifier, service)
 	oauthConfig := oauthConfigFromAppConfig(c)
 	web.oauthConfig = oauthConfig
 	rt.oauth = NewOAuthHandler(oauthConfig, a.store, c.WebhookPublicURL, string(c.SessionSecret))
+	verifier.oauthHandler = rt.oauth
 	return rt, nil
 }
 

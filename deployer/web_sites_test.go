@@ -27,7 +27,7 @@ func TestHandleSites(t *testing.T) {
 	}{
 		{name: "部署清单-无浏览器会话沿用后端授权", noSession: true, wantStatus: 200, want: []string{"alice/blog", "team/docs"}, unwanted: []string{"bob/private"}},
 		{name: "部署清单-过期令牌不能读取清单", expired: true, wantStatus: 200, want: []string{"尚无可用的后端授权"}, unwanted: []string{"alice/blog", "team/docs"}},
-		{name: "部署清单-展示版本与两种时间并隐藏其他仓库", wantStatus: 200, want: []string{"alice/blog", "team/docs", testDeploymentRevision[:12], "部署时间", "Commit 更新时间", "2026-09-12 03:04:05 UTC", "2026-09-11 02:03:04 UTC", "https://alice.pages.test/blog/", "未记录"}, unwanted: []string{"bob/private", "alice/recreated", "oauth-test-token"}},
+		{name: "部署清单-展示版本与两种时间并隐藏其他仓库", wantStatus: 200, want: []string{"alice/blog", "team/docs", testDeploymentRevision[:12], "部署时间", "Commit 更新时间", "2026-09-12 03:04:05 UTC", "2026-09-11 02:03:04 UTC", "https://alice.pages.test/blog/", "https://alice.pages.test/MixedCase/", "未记录"}, unwanted: []string{"bob/private", "alice/recreated", "oauth-test-token"}},
 		{name: "部署清单-commit 查询失败仍显示已部署站点", commitFailure: true, wantStatus: 200, want: []string{"alice/blog", "2026-09-12 03:04:05 UTC", "未获取"}},
 		{name: "部署清单-搜索仓库", query: "docs", wantStatus: 200, want: []string{"team/docs", "匹配 1 个"}, unwanted: []string{"alice/blog", "bob/private"}},
 		{name: "部署清单-搜索版本", query: testDeploymentRevision[:12], wantStatus: 200, want: []string{"alice/blog", "匹配 1 个"}, unwanted: []string{"team/docs"}},
@@ -50,6 +50,7 @@ func TestHandleSites(t *testing.T) {
 			updatedAt := time.Date(2026, 9, 12, 3, 4, 5, 0, time.UTC)
 			createCatalogSite(t, root, "alice", "blog", &DeploymentRecord{RepositoryID: 1, Owner: "alice", Repository: "blog", Revision: testDeploymentRevision, UpdatedAt: updatedAt}, key)
 			createCatalogSite(t, root, "alice", "recreated", &DeploymentRecord{RepositoryID: 99, Owner: "alice", Repository: "recreated", Revision: testDeploymentRevision, UpdatedAt: updatedAt}, key)
+			createCatalogSite(t, root, "alice", "MixedCase", nil, key)
 			createCatalogSite(t, root, "alice", "alice.pages.test", nil, key)
 			createCatalogSite(t, root, "team", "docs", nil, key)
 			createCatalogSite(t, root, "bob", "private", nil, key)

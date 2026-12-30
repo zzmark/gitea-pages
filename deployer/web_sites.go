@@ -135,7 +135,7 @@ func (h *WebHandler) visibleSites(ctx context.Context, client *GiteaClient) ([]s
 			}
 			path := "/"
 			if !site.Root {
-				path += strings.ToLower(name) + "/"
+				path += name + "/" // Published paths preserve the repository case.
 			}
 			row := siteListRow{
 				Repository: repo.Owner.Username + "/" + repo.Name,

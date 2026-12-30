@@ -58,7 +58,7 @@ func TestAuthorizeUsesConfiguredRedirectAndEncodedQuery(t *testing.T) {
 	if got, want := location.Query().Get("client_id"), "client id&value"; got != want {
 		t.Errorf("client_id = %q, want %q", got, want)
 	}
-	if got, want := location.Query().Get("scope"), "read:user write:user read:repository write:organization"; got != want {
+	if got, want := location.Query().Get("scope"), "read:user write:user read:repository write:repository write:organization"; got != want {
 		t.Errorf("scope = %q, want %q", got, want)
 	}
 }
@@ -502,6 +502,45 @@ func TestRefreshAccessTokenUsesEncodedForm(t *testing.T) {
 	h := NewOAuthHandler(&OAuthConfig{ClientID: "client & value", ClientSecret: "secret & value", TokenURL: tokenServer.URL}, nil, "https://pages.example.com/webhook", "session-secret")
 	if _, err := h.refreshAccessToken("refresh & value"); err != nil {
 		t.Fatalf("refreshAccessToken: %v", err)
+	}
+}
+
+func TestRefreshAllTokensClearsStaleExpiryWhenRefreshOmitsExpiresIn(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/token" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"access_token":"fresh-access","token_type":"bearer"}`))
+	}))
+	defer server.Close()
+
+	store, err := NewTokenStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewTokenStore: %v", err)
+	}
+	if err := store.Set("caesar", &UserToken{
+		AccessToken:  "stale-access",
+		RefreshToken: "refresh-token",
+		ExpiresAt:    time.Now().Add(-time.Hour),
+	}); err != nil {
+		t.Fatalf("store token: %v", err)
+	}
+
+	h := NewOAuthHandler(&OAuthConfig{
+		ClientID:     "client-id",
+		ClientSecret: "client-secret",
+		TokenURL:     server.URL + "/token",
+	}, store, "https://pages.example.com/webhook", "session-secret")
+	h.RefreshAllTokens()
+
+	got := store.Get("caesar")
+	if got == nil || got.AccessToken != "fresh-access" {
+		t.Fatalf("refreshed token = %#v", got)
+	}
+	if !got.ExpiresAt.IsZero() {
+		t.Fatalf("stale expiry was retained: %v", got.ExpiresAt)
 	}
 }
 
