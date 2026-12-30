@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"log"
 	"sort"
 	"strings"
 	"sync"
@@ -150,9 +151,13 @@ func (s *PagesScanner) run(ctx context.Context) {
 		status.Running = false
 		status.Current = ""
 		status.FinishedAt = time.Now().UTC()
+		log.Printf("Full scan finished: scopes=%d/%d checked=%d deployed=%d unchanged=%d no-branch=%d failed=%d",
+			status.ScopesDone, status.Scopes, status.Checked, status.Deployed, status.Unchanged, status.NoBranch, status.Failed)
 	})
+	log.Printf("Full scan started")
 	scopes, err := s.scopes(ctx)
 	if err != nil {
+		log.Printf("Full scan cannot read authorized scopes: %v", err)
 		s.failure("扫描", "无法读取已授权作用域")
 		return
 	}
@@ -170,10 +175,13 @@ func (s *PagesScanner) run(ctx context.Context) {
 			// now see only part of an organization's private repositories.
 			token := s.verifier.usableToken(candidate.Username)
 			if token == "" {
+				log.Printf("Full scan has no usable authorization for %q in scope %q", candidate.Username, scope.name)
 				continue
 			}
 			listed, err := NewGiteaClient(s.config.GiteaAPIURL, token).ListScopeRepositories(ctx, candidate)
-			if err == nil {
+			if err != nil {
+				log.Printf("Full scan cannot list repositories in scope %q as %q: %v", scope.name, candidate.Username, err)
+			} else {
 				loaded = true
 				for _, repository := range listed {
 					repositories[repository.ID] = scanRepositoryCandidate{repository, candidate}
@@ -195,6 +203,7 @@ func (s *PagesScanner) run(ctx context.Context) {
 				}
 				if conflicts[repository.repository.ID] {
 					s.update(func(status *ScanStatus) { status.Checked++ })
+					log.Printf("Full scan skipped %q: ambiguous root site", repository.repository.Owner.Username+"/"+repository.repository.Name)
 					s.failure(repository.repository.Owner.Username+"/"+repository.repository.Name, "多个仓库可能对应同一根站点，无法确定归属，已保留现状")
 					continue
 				}
@@ -258,6 +267,7 @@ func (s *PagesScanner) scanRepository(ctx context.Context, principal HookPrincip
 	}
 	repository, err := s.verifier.Verify(ctx, principal, PayloadRepository{ID: candidate.ID, OwnerUsername: candidate.Owner.Username, Name: candidate.Name})
 	if err != nil {
+		log.Printf("Full scan cannot verify %q: %v", name, err)
 		s.failure(name, "仓库身份或访问权限核验失败")
 		return
 	}
@@ -271,15 +281,24 @@ func (s *PagesScanner) scanRepository(ctx context.Context, principal HookPrincip
 	})
 	if err != nil {
 		message := "检测或部署失败；请检查仓库内容、授权及资源限制"
-		if errors.Is(err, ErrScanTargetConflict) {
+		switch {
+		case errors.Is(err, ErrScanTargetConflict):
 			message = "发布路径已属于另一仓库，保留现有站点"
+		case errors.Is(err, ErrSiteTooLarge):
+			message = "站点内容超过“最大站点 MB”限制，可在运行配置中调整"
+		case errors.Is(err, ErrRepositoryTooLarge):
+			message = "仓库超过“最大仓库 MB”限制，可在运行配置中调整"
+		case errors.Is(err, context.DeadlineExceeded):
+			message = "部署超时，可在运行配置中调整“克隆超时”"
 		}
+		log.Printf("Full scan failed for %q: %v", name, err)
 		s.failure(name, message)
 		return
 	}
 	s.update(func(status *ScanStatus) {
 		switch result {
 		case scanDeployed:
+			log.Printf("Full scan deployed %q", name)
 			status.Deployed++
 		case scanUnchanged:
 			status.Unchanged++

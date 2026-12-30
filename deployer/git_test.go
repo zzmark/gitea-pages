@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -237,5 +239,101 @@ func TestCalculateDirSizeWithSymlink(t *testing.T) {
 	// Should only count the regular file (7 bytes)
 	if size != 7 {
 		t.Errorf("Expected size 7 (symlink skipped), got %d", size)
+	}
+}
+
+// Uses real Git because the size check depends on its ls-tree output format.
+func TestGitCheckoutWritesCommitWithinSiteLimit(t *testing.T) {
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("git is unavailable")
+	}
+	run := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command(git, args...)
+		cmd.Env = append(gitEnvironment(), "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.com", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@example.com")
+		if output, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, output)
+		}
+	}
+	source := t.TempDir()
+	run("init", "--quiet", "--initial-branch=gh-pages", source)
+	if err := os.MkdirAll(filepath.Join(source, "sub dir"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"index.html", "sub dir/page\twith tab.txt"} {
+		if err := os.WriteFile(filepath.Join(source, name), make([]byte, 600), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run("-C", source, "add", ".")
+	run("-C", source, "commit", "--quiet", "-m", "site")
+
+	for _, tc := range []struct {
+		name  string
+		limit int64
+		want  error
+	}{
+		{"within limit", 1200, nil},
+		{"over limit", 1199, ErrSiteTooLarge},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			checkout := filepath.Join(t.TempDir(), "repository")
+			run("clone", "--quiet", "--no-checkout", source, checkout)
+			if err := runGitCheckout(context.Background(), git, checkout, tc.limit); !errors.Is(err, tc.want) {
+				t.Fatalf("runGitCheckout() error = %v, want %v", err, tc.want)
+			}
+			_, err := os.Stat(filepath.Join(checkout, "sub dir/page\twith tab.txt"))
+			if exists := err == nil; exists != (tc.want == nil) {
+				t.Fatalf("checked out = %v", exists)
+			}
+		})
+	}
+}
+
+func TestDeployClonesOnDataVolumeAndCleansUp(t *testing.T) {
+	data := t.TempDir()
+	marker := filepath.Join(t.TempDir(), "target")
+	git := filepath.Join(t.TempDir(), "git")
+	script := "#!/bin/sh\nfor arg do target=$arg; done\nprintf '%s' \"$target\" > " + shellQuote(marker) + "\nexit 1\n"
+	if err := os.WriteFile(git, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	pages := t.TempDir()
+	g := NewGitOperations(&Config{PagesDir: pages, DataDir: data, MaxSiteSizeMB: 1})
+	g.gitBinary = git
+	target, err := NewSiteTarget(pages, "alice", "site", "pages.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := g.Deploy(context.Background(), VerifiedRepository{CloneURL: mustHTTPSURL(t, "https://gitea.test/alice/site.git")}, target); err == nil {
+		t.Fatal("expected clone failure")
+	}
+	got, err := os.ReadFile(marker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(string(got), cloneWorkDir(data)+string(filepath.Separator)) {
+		t.Fatalf("clone target %q is outside the data volume", got)
+	}
+	if entries, err := os.ReadDir(cloneWorkDir(data)); err != nil || len(entries) != 0 {
+		t.Fatalf("left clone entries %v, error = %v", entries, err)
+	}
+	if err := os.MkdirAll(filepath.Join(cloneWorkDir(data), "gitea-pages-stale"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := removeStaleClones(data); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(cloneWorkDir(data)); !os.IsNotExist(err) {
+		t.Fatalf("stale clones remain: %v", err)
+	}
+}
+
+func TestGitErrorTruncatesOutput(t *testing.T) {
+	output := "first line\n" + strings.Repeat("error: unable to write file\n", 5000) + "fatal: last line"
+	message := gitError("git checkout", errors.New("exit status 128"), []byte(output)).Error()
+	if len(message) > maxGitErrorOutput+200 || !strings.Contains(message, "first line") || !strings.Contains(message, "fatal: last line") {
+		t.Fatalf("unexpected message of %d bytes", len(message))
 	}
 }

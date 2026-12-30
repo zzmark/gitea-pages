@@ -293,6 +293,7 @@ func (h *OAuthHandler) HandleCallback(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Register webhooks asynchronously to avoid timeout for users with many organizations
+	h.store.SetRegistrationResult(userToken.Username, &WebhookRegistrationResult{InProgress: true})
 	go h.registerWebhooks(userToken)
 
 	// Set session cookie for /status page authentication
@@ -529,6 +530,7 @@ func min(a, b int) int {
 
 // WebhookRegistrationResult holds the result of webhook registration
 type WebhookRegistrationResult struct {
+	InProgress       bool
 	UserWebhookError string
 	OrgWebhookErrors []string
 	OrgsFound        int
@@ -588,6 +590,13 @@ func (h *OAuthHandler) registerWebhooksWithResult(userToken *UserToken) *Webhook
 		result.OrgWebhookErrors = append(result.OrgWebhookErrors, "获取组织列表失败: "+err.Error())
 		if strings.Contains(err.Error(), "scope") || strings.Contains(err.Error(), "权限") {
 			result.HasScopeError = true
+		}
+		if result.HasScopeError {
+			result.Message = "权限不足，请在 Gitea 中撤销授权后重新授权"
+		} else if result.UserWebhookError != "" {
+			result.Message = "用户级 Webhook 注册失败: " + result.UserWebhookError
+		} else {
+			result.Message = "用户级 Webhook 注册成功，但获取组织列表失败"
 		}
 		return result
 	}

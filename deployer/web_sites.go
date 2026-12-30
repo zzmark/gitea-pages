@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"html/template"
+	"log"
 	"net/http"
 	"net/url"
 	"sort"
@@ -51,11 +52,7 @@ func (h *WebHandler) HandleSites(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	cookie, _ := r.Cookie(sessionCookieName)
-	username := ValidateSession(cookie, h.secret)
-	if username == "" {
-		username = h.storedControlUser()
-	}
+	username, csrf := h.scanUser(r)
 	if username == "" {
 		h.showStatusLoginPrompt(w, r)
 		return
@@ -73,15 +70,20 @@ func (h *WebHandler) HandleSites(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
 	if h.scanner != nil {
-		data.CanScan, _ = NewGiteaClient(h.oauthConfig.APIURL, token.AccessToken).IsAdministrator(ctx, username)
+		var adminErr error
+		data.CanScan, adminErr = NewGiteaClient(h.oauthConfig.APIURL, token.AccessToken).IsAdministrator(ctx, username)
+		if adminErr != nil {
+			log.Printf("Cannot verify administrator %q; full scan is hidden: %v", username, adminErr)
+		}
 		if data.CanScan {
-			data.ScanCSRF = h.scanCSRF(cookie)
+			data.ScanCSRF = csrf
 			data.Scan = h.scanner.Snapshot()
 		}
 	}
 	rows, err := h.visibleSites(ctx, NewGiteaClient(h.oauthConfig.APIURL, token.AccessToken))
 	status := http.StatusOK
 	if err != nil {
+		log.Printf("Failed to list deployed sites for %q: %v", username, err)
 		data.Error = "暂时无法读取部署清单或核对仓库权限，请稍后重试；授权失效时请重新授权。"
 		status = http.StatusServiceUnavailable
 	} else {

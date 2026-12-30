@@ -632,3 +632,17 @@ func (s *TokenStore) GetRegistrationResult(username string) *WebhookRegistration
 	defer s.mu.RUnlock()
 	return s.registrationResults[normalizedUsername]
 }
+
+// RegisteredHookScopes reports the persisted hook registrations for a user.
+// Unlike registration results, these survive a restart.
+func (s *TokenStore) RegisteredHookScopes(ctx context.Context, username string) (personal bool, organizations int, err error) {
+	if s.db == nil {
+		return false, 0, fmt.Errorf("hook credential storage is unavailable")
+	}
+	err = s.db.QueryRowContext(ctx, `
+		SELECT
+			EXISTS (SELECT 1 FROM hook_credentials WHERE scope_type = 'user' AND scope_name = ?1 COLLATE NOCASE),
+			(SELECT COUNT(*) FROM organization_hook_authorizers WHERE username = ?1 COLLATE NOCASE)
+	`, username).Scan(&personal, &organizations)
+	return personal, organizations, err
+}

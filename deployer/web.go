@@ -1,7 +1,10 @@
 package main
 
 import (
+	"context"
+	"fmt"
 	"html/template"
+	"log"
 	"net/http"
 	"sort"
 	"strings"
@@ -104,7 +107,7 @@ func (h *WebHandler) HandleStatus(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Show status for the saved backend authorization on an operator-gated host.
-	h.showUserStatus(w, authUsername)
+	h.showUserStatus(r.Context(), w, authUsername)
 }
 
 // showStatusLoginPrompt shows a page prompting user to authorize
@@ -117,7 +120,7 @@ func (h *WebHandler) showStatusLoginPrompt(w http.ResponseWriter, r *http.Reques
 }
 
 // showUserStatus shows status for a specific authenticated user
-func (h *WebHandler) showUserStatus(w http.ResponseWriter, username string) {
+func (h *WebHandler) showUserStatus(ctx context.Context, w http.ResponseWriter, username string) {
 	type UserInfo struct {
 		Username   string
 		MaskedName string
@@ -137,6 +140,8 @@ func (h *WebHandler) showUserStatus(w http.ResponseWriter, username string) {
 	// Determine status class and text
 	var statusClass, statusText string
 	if user.RegResult == nil {
+		statusClass, statusText = h.storedRegistrationStatus(ctx, username)
+	} else if user.RegResult.InProgress {
 		statusClass = "status-pending"
 		statusText = "⏳ 正在注册 Webhook..."
 	} else if user.RegResult.Success {
@@ -158,7 +163,30 @@ func (h *WebHandler) showUserStatus(w http.ResponseWriter, username string) {
 		StatusText  string
 		Username    string
 		Domain      string
-	}{user.MaskedName, statusClass, statusText, user.Username, h.domain})
+		Pending     bool
+		Reauthorize bool
+	}{user.MaskedName, statusClass, statusText, user.Username, h.domain,
+		statusClass == "status-pending", statusClass == "status-warning" || statusClass == "status-error"})
+}
+
+// storedRegistrationStatus describes persisted registrations when this process
+// has not registered hooks itself, for example after a restart.
+func (h *WebHandler) storedRegistrationStatus(ctx context.Context, username string) (class, text string) {
+	if h.tokenStore == nil {
+		return "status-warning", "⚠ 无法读取 Webhook 注册记录"
+	}
+	personal, organizations, err := h.tokenStore.RegisteredHookScopes(ctx, username)
+	switch {
+	case err != nil:
+		log.Printf("Failed to read webhook registrations: %v", err)
+		return "status-warning", "⚠ 无法读取 Webhook 注册记录，请稍后重试"
+	case !personal:
+		return "status-warning", "⚠ 未找到用户级 Webhook 注册记录，请重新授权以完成注册"
+	case organizations > 0:
+		return "status-success", fmt.Sprintf("✓ Webhook 已注册 (用户 + %d 个组织)", organizations)
+	default:
+		return "status-success", "✓ 用户级 Webhook 已注册"
+	}
 }
 
 const statusLoginTemplate = `<!doctype html>
@@ -169,9 +197,9 @@ const statusLoginTemplate = `<!doctype html>
 
 const statusUserTemplate = `<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Gitea Pages - 授权状态</title><style>
+{{if .Pending}}<meta http-equiv="refresh" content="3">{{end}}<title>Gitea Pages - 授权状态</title><style>
 *{box-sizing:border-box}body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;max-width:600px;margin:0 auto;padding:20px;background:#f9fafb;min-height:100vh}.container{background:#fff;border-radius:16px;box-shadow:0 1px 3px #0000001a;overflow:hidden}.header{background:linear-gradient(135deg,#3b82f6,#1d4ed8);color:#fff;padding:40px;text-align:center}.header h1{margin:0;font-size:28px}.content{padding:40px}.user-card,.info-card{background:#f8fafc;border:1px solid #e2e8f0;border-radius:12px;padding:24px;margin:20px 0}.user-card{text-align:center}.user-avatar{width:64px;height:64px;background:linear-gradient(135deg,#3b82f6,#8b5cf6);border-radius:50%;display:flex;align-items:center;justify-content:center;color:#fff;font-size:32px;margin:0 auto 16px}.user-name{font-weight:600;color:#1f2937;font-size:20px}.user-status{font-size:14px;margin-top:8px}.status-success{color:#16a34a}.status-warning{color:#d97706}.status-error{color:#dc2626}.status-pending{color:#6b7280}.info-card h2{color:#1f2937;margin:0 0 16px;font-size:18px}.info-card ul{margin:0;padding-left:20px}.info-card li{color:#4b5563;margin:8px 0;font-size:14px}.info-card code{background:#e5e7eb;padding:2px 6px;border-radius:4px}.actions{text-align:center}.btn{display:inline-block;background:#3b82f6;color:#fff;padding:12px 24px;border-radius:8px;text-decoration:none;font-weight:500;margin:10px}.btn:hover{background:#2563eb}
-</style></head><body><div class="container"><div class="header"><h1>📊 您的授权状态</h1></div><div class="content"><div class="user-card"><div class="user-avatar">👤</div><div class="user-name">{{.MaskedName}}</div><div class="user-status {{.StatusClass}}">{{.StatusText}}</div></div><div class="info-card"><h2>🌐 站点地址</h2><ul><li>根目录站点：<code>{{.Username}}.{{.Domain}}</code></li><li>子目录站点：<code>{{.Username}}.{{.Domain}}/repo</code></li></ul></div><div class="info-card"><h2>🚀 部署步骤</h2><ul><li>创建仓库并添加 <code>gh-pages</code> 分支</li><li>推送代码后自动部署</li><li>删除分支后自动移除站点</li></ul></div><div class="actions"><a href="/" class="btn">← 返回首页</a></div></div></div></body></html>`
+</style></head><body><div class="container"><div class="header"><h1>📊 您的授权状态</h1></div><div class="content"><div class="user-card"><div class="user-avatar">👤</div><div class="user-name">{{.MaskedName}}</div><div class="user-status {{.StatusClass}}">{{.StatusText}}</div></div><div class="info-card"><h2>🌐 站点地址</h2><ul><li>根目录站点：<code>{{.Username}}.{{.Domain}}</code></li><li>子目录站点：<code>{{.Username}}.{{.Domain}}/repo</code></li></ul></div><div class="info-card"><h2>🚀 部署步骤</h2><ul><li>创建仓库并添加 <code>gh-pages</code> 分支</li><li>推送代码后自动部署</li><li>删除分支后自动移除站点</li></ul></div><div class="actions">{{if .Reauthorize}}<a href="/oauth/start" class="btn">重新授权</a>{{end}}<a href="/" class="btn">← 返回首页</a></div></div></div></body></html>`
 
 // GetUserToken returns a user's token for use in deployments
 func (h *WebHandler) GetUserToken(username string) string {

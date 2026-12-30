@@ -11,7 +11,7 @@ import (
 )
 
 const testDeploymentRevision = "0123456789abcdef0123456789abcdef01234567"
-const fakeGitRevisionCommand = "if [ \"$1\" = '-C' ]; then printf '" + testDeploymentRevision + "\\n'; exit 0; fi\n"
+const fakeGitRevisionCommand = "if [ \"$1\" = '-C' ]; then if [ \"$3\" = rev-parse ]; then printf '" + testDeploymentRevision + "\\n'; fi; exit 0; fi\n"
 
 func createCatalogSite(t *testing.T, root, owner, repo string, record *DeploymentRecord, key []byte) SiteTarget {
 	t.Helper()

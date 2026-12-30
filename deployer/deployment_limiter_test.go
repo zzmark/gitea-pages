@@ -212,7 +212,7 @@ func fakeHangingGit(t *testing.T) string {
 func fakeGitWithSymlink(t *testing.T) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "git")
-	contents := "#!/bin/sh\nfor arg do target=$arg; done\nmkdir -p \"$target\"\nprintf '<h1>new</h1>' > \"$target/index.html\"\nln -s /etc/passwd \"$target/leak\"\n"
+	contents := "#!/bin/sh\n" + fakeGitRevisionCommand + "for arg do target=$arg; done\nmkdir -p \"$target\"\nprintf '<h1>new</h1>' > \"$target/index.html\"\nln -s /etc/passwd \"$target/leak\"\n"
 	if err := os.WriteFile(path, []byte(contents), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -222,7 +222,7 @@ func fakeGitWithSymlink(t *testing.T) string {
 func fakeGitWithLargeSite(t *testing.T) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "git")
-	contents := "#!/bin/sh\nfor arg do target=$arg; done\nmkdir -p \"$target\"\ndd if=/dev/zero of=\"$target/large.bin\" bs=1048576 count=2 status=none\n"
+	contents := "#!/bin/sh\n" + fakeGitRevisionCommand + "for arg do target=$arg; done\nmkdir -p \"$target\"\ndd if=/dev/zero of=\"$target/large.bin\" bs=1048576 count=2 status=none\n"
 	if err := os.WriteFile(path, []byte(contents), 0700); err != nil {
 		t.Fatal(err)
 	}

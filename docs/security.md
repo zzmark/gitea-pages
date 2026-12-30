@@ -78,7 +78,8 @@ retiring the previous credential. A Gitea target or OAuth client change through
 1. Stop new deployments by stopping Deployer; keep Nginx running so existing
    static sites remain available.
 2. Measure the Pages volume and Deployer data volume, preserve logs, and remove
-   only confirmed temporary clone directories or obsolete releases according to
+   only confirmed temporary clone directories (`clone-work/` in the Deployer data
+   volume, cleared automatically at startup) or obsolete releases according to
    retention policy. Do not delete live site roots as a first response.
 3. Increase capacity or lower `MAX_SITE_SIZE_MB`, `MAX_REPOSITORY_SIZE_MB`, and
    concurrency as needed, then verify free space and an atomic test deployment

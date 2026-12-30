@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -50,11 +51,15 @@ func TestScanRepositoryPagination(t *testing.T) {
 
 func TestHandleScanAuthorization(t *testing.T) {
 	for _, tc := range []struct {
-		name, method                       string
-		noSession, nonAdmin, badCSRF, busy bool
-		want                               int
+		name, method                                string
+		noSession, noGrant, nonAdmin, badCSRF, busy bool
+		want                                        int
 	}{
-		{name: "扫描入口-未登录拒绝", method: http.MethodPost, noSession: true, want: 401},
+		{name: "扫描入口-无后端授权拒绝", method: http.MethodPost, noSession: true, noGrant: true, want: 401},
+		{name: "扫描入口-无会话沿用后端授权启动", method: http.MethodPost, noSession: true, want: 303},
+		{name: "扫描入口-无会话沿用后端授权查看进度", method: http.MethodGet, noSession: true, want: 200},
+		{name: "扫描入口-无会话仍校验表单令牌", method: http.MethodPost, noSession: true, badCSRF: true, want: 403},
+		{name: "扫描入口-无会话普通用户仍拒绝", method: http.MethodPost, noSession: true, nonAdmin: true, want: 403},
 		{name: "扫描入口-普通用户不能触发全局任务", method: http.MethodPost, nonAdmin: true, want: 403},
 		{name: "扫描入口-普通用户不能查看全局结果", method: http.MethodGet, nonAdmin: true, want: 403},
 		{name: "扫描入口-拒绝跨会话伪造请求", method: http.MethodPost, badCSRF: true, want: 403},
@@ -67,6 +72,9 @@ func TestHandleScanAuthorization(t *testing.T) {
 			defer store.Close()
 			if err := store.Set("alice", &UserToken{AccessToken: "admin-token"}); err != nil {
 				t.Fatal(err)
+			}
+			if tc.noGrant {
+				store.Delete("alice")
 			}
 			api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path == "/api/v1/user" {
@@ -87,6 +95,9 @@ func TestHandleScanAuthorization(t *testing.T) {
 			h.scanner = scanner
 			cookie := &http.Cookie{Name: sessionCookieName, Value: createTestSessionValue("alice", h.secret, time.Now().Unix())}
 			csrf := h.scanCSRF(cookie)
+			if tc.noSession {
+				_, csrf = h.scanUser(httptest.NewRequest(http.MethodGet, "/sites", nil))
+			}
 			if tc.badCSRF {
 				csrf = h.scanCSRF(&http.Cookie{Value: "another-session"})
 			}
@@ -96,7 +107,23 @@ func TestHandleScanAuthorization(t *testing.T) {
 				r.AddCookie(cookie)
 			}
 			w := httptest.NewRecorder()
+			var logs bytes.Buffer
+			previous := log.Writer()
+			log.SetOutput(&logs)
 			h.HandleScan(w, r)
+			if w.Code == http.StatusSeeOther {
+				scanner.Stop() // Wait for the scan before reading its log output.
+			}
+			log.SetOutput(previous)
+			if tc.want >= 400 && !strings.Contains(logs.String(), "Full scan "+tc.method+" rejected: ") {
+				t.Errorf("rejection was not logged: %q", logs.String())
+			}
+			if tc.want == http.StatusSeeOther && (!strings.Contains(logs.String(), "Full scan requested by") || !strings.Contains(logs.String(), "Full scan finished")) {
+				t.Errorf("scan lifecycle was not logged: %q", logs.String())
+			}
+			if strings.Contains(logs.String(), "admin-token") {
+				t.Error("log contains the access token")
+			}
 			if w.Code != tc.want {
 				t.Fatalf("status = %d, body = %s", w.Code, w.Body.String())
 			}

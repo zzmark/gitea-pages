@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -8,6 +9,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -16,9 +19,35 @@ const (
 	gitAskPassPath     = "/usr/local/lib/gitea-pages/git-askpass"
 )
 
+// maxGitErrorOutput bounds git output in errors; a full disk otherwise yields
+// one line per file in the repository.
+const maxGitErrorOutput = 2048
+
+func gitError(operation string, err error, output []byte) error {
+	text := strings.TrimSpace(SanitizeGitOutput(string(output)))
+	if len(text) > maxGitErrorOutput {
+		half := maxGitErrorOutput / 2
+		text = strings.ToValidUTF8(text[:half], "") + "\n... output truncated ...\n" + strings.ToValidUTF8(text[len(text)-half:], "")
+	}
+	return fmt.Errorf("%s failed: %w, output: %s", operation, err, text)
+}
+
+func gitEnvironment() []string {
+	return []string{
+		"PATH=/usr/local/bin:/usr/bin:/bin",
+		"HOME=/tmp/gitea-pages-home",
+		"LANG=C.UTF-8",
+		"GIT_TERMINAL_PROMPT=0",
+		"GIT_CONFIG_NOSYSTEM=1",
+		"GIT_CONFIG_GLOBAL=/dev/null",
+		"GIT_LFS_SKIP_SMUDGE=1",
+	}
+}
+
 // runGitClone runs a shallow HTTPS clone under the supplied deadline. Tokens
 // are provided only through the child process environment to the image askpass
-// helper, never in argv or URLs.
+// helper, never in argv or URLs. Files are not checked out: runGitCheckout does
+// that only after the size of the commit is known.
 func runGitClone(ctx context.Context, gitBinary string, cloneURL *url.URL, targetDir, token string) error {
 	if cloneURL == nil || cloneURL.Scheme != "https" || cloneURL.Host == "" || cloneURL.User != nil || cloneURL.RawQuery != "" || cloneURL.Fragment != "" {
 		return fmt.Errorf("invalid HTTPS clone URL")
@@ -32,17 +61,9 @@ func runGitClone(ctx context.Context, gitBinary string, cloneURL *url.URL, targe
 		"-c", "protocol.ext.allow=never",
 		"-c", "protocol.git.allow=never",
 		"-c", "http.followRedirects=false",
-		"clone", "--branch", "gh-pages", "--single-branch", "--depth", "1", "--", cloneURL.String(), targetDir,
+		"clone", "--no-checkout", "--branch", "gh-pages", "--single-branch", "--depth", "1", "--", cloneURL.String(), targetDir,
 	)
-	cmd.Env = []string{
-		"PATH=/usr/local/bin:/usr/bin:/bin",
-		"HOME=/tmp/gitea-pages-home",
-		"LANG=C.UTF-8",
-		"GIT_TERMINAL_PROMPT=0",
-		"GIT_CONFIG_NOSYSTEM=1",
-		"GIT_CONFIG_GLOBAL=/dev/null",
-		"GIT_LFS_SKIP_SMUDGE=1",
-	}
+	cmd.Env = gitEnvironment()
 	if token != "" {
 		cmd.Env = append(cmd.Env, "GIT_ASKPASS="+gitAskPassPath, gitAskPassTokenEnv+"="+token)
 	}
@@ -52,9 +73,72 @@ func runGitClone(ctx context.Context, gitBinary string, cloneURL *url.URL, targe
 		return ctx.Err()
 	}
 	if err != nil {
-		return fmt.Errorf("git clone failed: %w, output: %s", err, SanitizeGitOutput(string(output)))
+		return gitError("git clone", err, output)
 	}
 	return nil
+}
+
+// runGitCheckout writes the cloned commit to disk after confirming that its
+// files fit the site limit, so compressed content cannot exhaust the volume.
+func runGitCheckout(ctx context.Context, gitBinary, checkoutDir string, maxBytes int64) error {
+	list := exec.CommandContext(ctx, gitBinary, "-C", checkoutDir, "ls-tree", "-r", "-l", "-z", "HEAD")
+	list.Env = gitEnvironment()
+	var stderr bytes.Buffer
+	list.Stderr = &stderr
+	tree, err := list.Output()
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if err != nil {
+		return gitError("git ls-tree", err, stderr.Bytes())
+	}
+	var total int64
+	for _, entry := range strings.Split(string(tree), "\x00") {
+		// <mode> SP <type> SP <object> SP+ <size> TAB <path>
+		metadata, _, _ := strings.Cut(entry, "\t")
+		fields := strings.Fields(metadata)
+		if len(fields) != 4 || fields[1] != "blob" {
+			continue
+		}
+		size, err := strconv.ParseInt(fields[3], 10, 64)
+		if err != nil {
+			return fmt.Errorf("read Git tree entry size: %w", err)
+		}
+		if size > maxBytes-total {
+			return fmt.Errorf("%w: more than %d bytes", ErrSiteTooLarge, maxBytes)
+		}
+		total += size
+	}
+
+	checkout := exec.CommandContext(ctx, gitBinary, "-C", checkoutDir, "checkout", "--quiet", "--force", "HEAD")
+	checkout.Env = gitEnvironment()
+	output, err := checkout.CombinedOutput()
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if err != nil {
+		return gitError("git checkout", err, output)
+	}
+	return nil
+}
+
+// cloneWorkDir holds temporary clones on the persistent data volume. The
+// container's /tmp is a small tmpfs shared by all concurrent deployments.
+func cloneWorkDir(dataDir string) string {
+	if dataDir == "" {
+		return ""
+	}
+	return filepath.Join(dataDir, "clone-work")
+}
+
+// removeStaleClones clears clones left by a process that was killed. It must
+// run before any deployment starts.
+func removeStaleClones(dataDir string) error {
+	workDir := cloneWorkDir(dataDir)
+	if workDir == "" {
+		return nil
+	}
+	return os.RemoveAll(workDir)
 }
 
 // GitOperations handles git clone and deployment operations
@@ -64,6 +148,7 @@ type GitOperations struct {
 	cloneTimeout  time.Duration
 	gitBinary     string
 	metadataKey   []byte
+	workDir       string // Empty uses the system temporary directory.
 }
 
 // NewGitOperations creates a new GitOperations instance
@@ -74,6 +159,7 @@ func NewGitOperations(config *Config) *GitOperations {
 		cloneTimeout:  config.CloneTimeout,
 		gitBinary:     "git",
 		metadataKey:   append([]byte(nil), config.MetadataSigningKey...),
+		workDir:       cloneWorkDir(config.DataDir),
 	}
 }
 
@@ -93,7 +179,12 @@ func (g *GitOperations) deploy(ctx context.Context, repo VerifiedRepository, tar
 		return err
 	}
 	// Create temp directory for cloning
-	tempDir, err := os.MkdirTemp("", "gitea-pages-*")
+	if g.workDir != "" {
+		if err := os.MkdirAll(g.workDir, 0700); err != nil {
+			return fmt.Errorf("failed to create clone work dir: %w", err)
+		}
+	}
+	tempDir, err := os.MkdirTemp(g.workDir, "gitea-pages-*")
 	if err != nil {
 		return fmt.Errorf("failed to create temp dir: %w", err)
 	}
@@ -103,6 +194,9 @@ func (g *GitOperations) deploy(ctx context.Context, repo VerifiedRepository, tar
 	checkoutDir := filepath.Join(tempDir, "repository")
 	if err := runGitClone(ctx, g.gitCommand(), repo.CloneURL, checkoutDir, repo.AccessToken); err != nil {
 		return fmt.Errorf("failed to clone: %w", err)
+	}
+	if err := runGitCheckout(ctx, g.gitCommand(), checkoutDir, g.maxSiteSizeMB*1024*1024); err != nil {
+		return fmt.Errorf("failed to check out: %w", err)
 	}
 
 	// Staging is created beside the target so replacement remains on one

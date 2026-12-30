@@ -222,6 +222,10 @@ func main() {
 		log.Fatalf("Failed to load config: %v", err)
 	}
 
+	if err := removeStaleClones(config.DataDir); err != nil {
+		log.Printf("Failed to remove stale clones: %v", err)
+	}
+
 	// The database holds settings and OAuth credentials. A local random signing
 	// key is generated once and persisted beside them.
 	tokenStore, err := NewTokenStore(config.DataDir)

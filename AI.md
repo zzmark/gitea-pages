@@ -14,6 +14,9 @@ supersedes the early prototype design.
   read-only root filesystem.
 - Nginx mounts Pages data read-only. Deployer alone writes the Pages volume and
   publishes a new site atomically after validation.
+- Clones are written to `clone-work/` on the Deployer data volume, not to the
+  size-limited `/tmp` tmpfs. The commit size is checked before checkout, and
+  leftover clones are removed at startup.
 - Both containers run as the configured non-root UID/GID, use restrictive
   tmpfs mounts, and have process, CPU, and memory limits.
 

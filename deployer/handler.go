@@ -91,15 +91,18 @@ func (d *Deployer) HandleWebhook(w http.ResponseWriter, r *http.Request) {
 		err = d.deployments.Deploy(r.Context(), *repository, target)
 	}
 	if err != nil {
+		log.Printf("Webhook deployment failed for %q: %v", repository.Owner+"/"+repository.Name, err)
 		writeWebhookError(w, err)
 		return
 	}
 
 	w.WriteHeader(http.StatusOK)
 	if payload.Kind == "delete" || payload.After == deletedGitReference {
+		log.Printf("Webhook removed site %q", repository.Owner+"/"+repository.Name)
 		_, _ = fmt.Fprintln(w, "Site removed successfully")
 		return
 	}
+	log.Printf("Webhook deployed site %q", repository.Owner+"/"+repository.Name)
 	_, _ = fmt.Fprintln(w, "Deployed successfully")
 }
 
@@ -171,6 +174,8 @@ func writeWebhookError(w http.ResponseWriter, err error) {
 		http.Error(w, "Repository forbidden", http.StatusForbidden)
 	case errors.Is(err, ErrRepositoryTooLarge):
 		http.Error(w, "Repository too large", http.StatusRequestEntityTooLarge)
+	case errors.Is(err, ErrSiteTooLarge):
+		http.Error(w, "Site too large", http.StatusRequestEntityTooLarge)
 	case errors.Is(err, ErrDeploymentSaturated):
 		w.Header().Set("Retry-After", "30")
 		http.Error(w, "Deployment capacity exhausted", http.StatusTooManyRequests)
