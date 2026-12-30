@@ -291,8 +291,8 @@ func TestGitCheckoutWritesCommitWithinSiteLimit(t *testing.T) {
 	}
 }
 
-func TestDeployClonesOnDataVolumeAndCleansUp(t *testing.T) {
-	data := t.TempDir()
+func TestDeployClonesInWorkDirAndCleansUp(t *testing.T) {
+	workDir := filepath.Join(t.TempDir(), "clone-work")
 	marker := filepath.Join(t.TempDir(), "target")
 	git := filepath.Join(t.TempDir(), "git")
 	script := "#!/bin/sh\nfor arg do target=$arg; done\nprintf '%s' \"$target\" > " + shellQuote(marker) + "\nexit 1\n"
@@ -300,7 +300,7 @@ func TestDeployClonesOnDataVolumeAndCleansUp(t *testing.T) {
 		t.Fatal(err)
 	}
 	pages := t.TempDir()
-	g := NewGitOperations(&Config{PagesDir: pages, DataDir: data, MaxSiteSizeMB: 1})
+	g := NewGitOperations(&Config{PagesDir: pages, CloneWorkDir: workDir, MaxSiteSizeMB: 1})
 	g.gitBinary = git
 	target, err := NewSiteTarget(pages, "alice", "site", "pages.test")
 	if err != nil {
@@ -313,19 +313,19 @@ func TestDeployClonesOnDataVolumeAndCleansUp(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(string(got), cloneWorkDir(data)+string(filepath.Separator)) {
-		t.Fatalf("clone target %q is outside the data volume", got)
+	if !strings.HasPrefix(string(got), workDir+string(filepath.Separator)) {
+		t.Fatalf("clone target %q is outside the work directory", got)
 	}
-	if entries, err := os.ReadDir(cloneWorkDir(data)); err != nil || len(entries) != 0 {
+	if entries, err := os.ReadDir(workDir); err != nil || len(entries) != 0 {
 		t.Fatalf("left clone entries %v, error = %v", entries, err)
 	}
-	if err := os.MkdirAll(filepath.Join(cloneWorkDir(data), "gitea-pages-stale"), 0700); err != nil {
+	if err := os.MkdirAll(filepath.Join(workDir, "gitea-pages-stale"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := removeStaleClones(data); err != nil {
+	if err := removeStaleClones(workDir); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(cloneWorkDir(data)); !os.IsNotExist(err) {
+	if _, err := os.Stat(workDir); !os.IsNotExist(err) {
 		t.Fatalf("stale clones remain: %v", err)
 	}
 }

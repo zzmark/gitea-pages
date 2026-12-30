@@ -175,7 +175,7 @@ Go 服务使用标准库 HTTP 服务和 `modernc.org/sqlite`（纯 Go SQLite 驱
 | payload 冒充仓库或组织 | 以 hook scope 为授权主体；调用 Gitea API 复核仓库 ID、owner、名称；克隆 URL 从配置的 Gitea 来源构造 |
 | 恶意 Git 内容 | HTTPS 克隆；限制仓库/站点大小和时间；阻止符号链接、特殊文件、危险权限；剥离 `.git`。普通点号文件会发布，但 Nginx 禁止访问隐藏 URL |
 | 发布期间失败或并发竞争 | 同一目标串行；同文件系统 staging；Linux 原子替换/删除 |
-| 容器或网络越权 | 仅 Nginx 发布端口；非 root、只读根文件系统、丢弃全部 capabilities、`no-new-privileges`、资源限制；Deployer 无 Docker socket 与 SSH key |
+| 容器或网络越权 | 仅 Nginx 发布端口；非 root、Nginx 只读根文件系统（Deployer 可写，仅用于容器内临时克隆）、丢弃全部 capabilities、`no-new-privileges`、资源限制；Deployer 无 Docker socket 与 SSH key |
 | 令牌、密钥泄露 | SQLite 明文持久化，限制并备份数据卷；日志不记录 hook header、签名或 payload |
 
 旧数据库不迁移；重新安装时使用新的 Deployer 数据卷并重新完成 OAuth。故障处置以 [`docs/security.md`](security.md) 为准。

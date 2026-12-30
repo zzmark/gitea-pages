@@ -122,19 +122,13 @@ func runGitCheckout(ctx context.Context, gitBinary, checkoutDir string, maxBytes
 	return nil
 }
 
-// cloneWorkDir holds temporary clones on the persistent data volume. The
-// container's /tmp is a small tmpfs shared by all concurrent deployments.
-func cloneWorkDir(dataDir string) string {
-	if dataDir == "" {
-		return ""
-	}
-	return filepath.Join(dataDir, "clone-work")
-}
+// defaultCloneWorkDir is on the container's writable layer: clones need disk
+// space, but must not outlive the container or share a persistent volume.
+const defaultCloneWorkDir = "/var/cache/deployer/clone-work"
 
 // removeStaleClones clears clones left by a process that was killed. It must
 // run before any deployment starts.
-func removeStaleClones(dataDir string) error {
-	workDir := cloneWorkDir(dataDir)
+func removeStaleClones(workDir string) error {
 	if workDir == "" {
 		return nil
 	}
@@ -159,7 +153,7 @@ func NewGitOperations(config *Config) *GitOperations {
 		cloneTimeout:  config.CloneTimeout,
 		gitBinary:     "git",
 		metadataKey:   append([]byte(nil), config.MetadataSigningKey...),
-		workDir:       cloneWorkDir(config.DataDir),
+		workDir:       config.CloneWorkDir,
 	}
 }
 

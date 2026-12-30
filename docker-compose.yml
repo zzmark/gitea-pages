@@ -43,6 +43,9 @@ services:
 
   deployer:
     <<: *service-defaults
+    # Temporary clones use the container's writable layer (/var/cache/deployer),
+    # which is on disk and discarded with the container.
+    read_only: false
     image: ghcr.io/kekxv/gitea-pages/deployer:latest
     build:
       context: ./deployer
@@ -77,7 +80,7 @@ services:
     cpus: "1.00"
     mem_limit: 512M
     tmpfs:
-      - /tmp:rw,nosuid,nodev,noexec,uid=${PAGES_UID:-1000},gid=${PAGES_GID:-1000},mode=700,size=256m
+      - /tmp:rw,nosuid,nodev,noexec,uid=${PAGES_UID:-1000},gid=${PAGES_GID:-1000},mode=700,size=16m
     networks:
       - pages_backend
       - deployer_egress

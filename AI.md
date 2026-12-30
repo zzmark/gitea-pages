@@ -11,11 +11,12 @@ supersedes the early prototype design.
   routes to Deployer on the internal `pages_backend` network.
 - Deployer can reach Gitea through its dedicated egress network, but has no
   Docker socket, no SSH key, no privileged mode, no Linux capabilities, and a
-  read-only root filesystem.
+  root-owned executable. Its root filesystem is writable only to give temporary
+  clones disk space; Nginx keeps a read-only root filesystem.
 - Nginx mounts Pages data read-only. Deployer alone writes the Pages volume and
   publishes a new site atomically after validation.
-- Clones are written to `clone-work/` on the Deployer data volume, not to the
-  size-limited `/tmp` tmpfs. The commit size is checked before checkout, and
+- Clones are written to `/var/cache/deployer/clone-work/` on the container's
+  writable layer. Never mount a volume or tmpfs over that path. The commit size is checked before checkout, and
   leftover clones are removed at startup.
 - Both containers run as the configured non-root UID/GID, use restrictive
   tmpfs mounts, and have process, CPU, and memory limits.

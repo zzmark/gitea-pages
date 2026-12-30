@@ -174,7 +174,6 @@ nginx_compose="$(PAGES_DOMAIN=pages.example.com PAGES_GITEA_API_URL=https://gite
     docker compose config nginx)"
 
 ! grep -Eq '^    ports:' <<<"$deployer_compose"
-grep -Fq 'read_only: true' <<<"$deployer_compose"
 grep -Fq 'ALL' <<<"$deployer_compose"
 grep -Fq 'pids_limit:' <<<"$deployer_compose"
 ! grep -Fq 'SESSION_SECRET_FILE:' <<<"$deployer_compose"

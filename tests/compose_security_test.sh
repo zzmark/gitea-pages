@@ -60,7 +60,6 @@ runtime_gid = "5678"
 
 def assert_least_privilege(name, service):
     require(service.get("user") == f"{runtime_uid}:{runtime_gid}", f"{name} must run as the configured non-root user")
-    require(service.get("read_only") is True, f"{name} must have a read-only root filesystem")
     require(service.get("cap_drop") == ["ALL"], f"{name} must drop every Linux capability")
     require("no-new-privileges:true" in service.get("security_opt", []), f"{name} must forbid privilege escalation")
     require(service.get("pids_limit") == 128, f"{name} must limit processes to 128")
@@ -69,6 +68,15 @@ def assert_least_privilege(name, service):
 
 assert_least_privilege("nginx", nginx)
 assert_least_privilege("deployer", deployer)
+require(nginx.get("read_only") is True, "nginx must have a read-only root filesystem")
+# Deployer writes temporary clones to its container layer, never to a volume.
+clone_parent = "/var/cache/deployer"
+deployer_mounts = [mount["target"] for mount in deployer.get("volumes", [])]
+deployer_mounts += [mount.split(":", 1)[0] for mount in deployer.get("tmpfs", [])]
+for target in deployer_mounts:
+    target = os.path.normpath(target)
+    overlap = os.path.commonpath([target, clone_parent])
+    require(overlap not in (target, clone_parent), f"deployer mount {target} must not cover {clone_parent}")
 
 require(not deployer.get("ports"), "deployer must not publish a host port")
 require(deployer.get("expose") == ["8080"], "deployer must only expose its internal webhook port")
@@ -95,7 +103,7 @@ require(relative_mount.get("source") == os.path.join(os.environ["REPO_ROOT"], "t
 require("WEBHOOK_SECRET" not in deployer.get("environment", {}), "deployer must not receive a webhook secret environment value")
 require("GITEA_SSH_KEY_PATH" not in deployer.get("environment", {}), "deployer must not receive an SSH key path")
 require(any(mount.startswith("/tmp:") and f"uid={runtime_uid}" in mount and f"gid={runtime_gid}" in mount and "noexec" in mount for mount in deployer.get("tmpfs", [])), "deployer must have a noexec /tmp tmpfs owned by the runtime user")
-require(any(mount.startswith("/tmp:") and "size=256m" in mount for mount in deployer.get("tmpfs", [])), "deployer /tmp must have a 256 MiB size limit")
+require(any(mount.startswith("/tmp:") and "size=16m" in mount for mount in deployer.get("tmpfs", [])), "deployer /tmp must have a 16 MiB size limit")
 require(any(mount.startswith("/tmp:") and f"uid={runtime_uid}" in mount and f"gid={runtime_gid}" in mount and "noexec" in mount for mount in nginx.get("tmpfs", [])), "nginx must have a noexec /tmp tmpfs owned by the runtime user")
 require(any(mount.startswith("/var/cache/nginx:") and f"uid={runtime_uid}" in mount and f"gid={runtime_gid}" in mount and "noexec" in mount for mount in nginx.get("tmpfs", [])), "nginx must have a noexec cache tmpfs owned by the runtime user")
 PY

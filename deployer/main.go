@@ -19,6 +19,7 @@ type Config struct {
 	WebhookPort             int
 	PagesDir                string
 	DataDir                 string // Directory for persistent data (tokens.db, etc.)
+	CloneWorkDir            string // Temporary clones; empty uses the system temporary directory
 	GiteaAPIURL             string
 	GiteaPublicURL          string // Public browser and Git clone origin
 	OAuthClientID           string
@@ -100,6 +101,7 @@ func LoadConfig() (*Config, error) {
 		WebhookPort:             port,
 		PagesDir:                getEnvOrDefault("PAGES_DATA_DIR", "/var/www/pages"),
 		DataDir:                 getEnvOrDefault("DEPLOYER_DATA_DIR", "/var/lib/deployer"),
+		CloneWorkDir:            defaultCloneWorkDir,
 		GiteaAPIURL:             giteaAPIURL,
 		GiteaPublicURL:          giteaPublicURL,
 		OAuthClientID:           os.Getenv("OAUTH_CLIENT_ID"),
@@ -222,7 +224,7 @@ func main() {
 		log.Fatalf("Failed to load config: %v", err)
 	}
 
-	if err := removeStaleClones(config.DataDir); err != nil {
+	if err := removeStaleClones(config.CloneWorkDir); err != nil {
 		log.Printf("Failed to remove stale clones: %v", err)
 	}
 

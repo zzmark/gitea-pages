@@ -30,17 +30,19 @@ RUN addgroup -g ${PGID} -S pagesgroup && \
     adduser -u ${PUID} -S pagesuser -G pagesgroup -h /var/www/pages && \
     # HTTPS-only Git deployment and health checks
     apk add --no-cache git wget && \
-    mkdir -p /var/www/pages /var/lib/deployer /var/log && \
+    mkdir -p /var/www/pages /var/lib/deployer /var/cache/deployer /var/log && \
     # Set ownership
-    chown -R pagesuser:pagesgroup /var/www/pages /var/lib/deployer /var/log
+    chown -R pagesuser:pagesgroup /var/www/pages /var/lib/deployer /var/cache/deployer /var/log && \
+    # Temporary clones stay on the writable layer; do not declare a VOLUME here
+    chmod 700 /var/cache/deployer
 
 # Copy binary from builder
 COPY --from=builder /build/deployer /usr/local/bin/deployer
 COPY git-askpass.sh /usr/local/lib/gitea-pages/git-askpass
 
-# Set binary permissions
+# The root filesystem is writable, so the runtime user must not own the binary
 RUN chmod 755 /usr/local/bin/deployer && \
-    chown pagesuser:pagesgroup /usr/local/bin/deployer && \
+    chown root:root /usr/local/bin/deployer && \
     chmod 755 /usr/local/lib/gitea-pages/git-askpass && \
     chown root:root /usr/local/lib/gitea-pages/git-askpass
 

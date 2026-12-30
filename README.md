@@ -220,7 +220,7 @@ Earlier database schemas and shared webhook credentials are unsupported. Offline
 |---------|---------------|
 | Non-root containers | UID/GID 1000 (`pagesuser`) |
 | No-new-privileges | `security_opt: no-new-privileges:true` |
-| Read-only root filesystem | `read_only: true` with tmpfs |
+| Root filesystem | Nginx: `read_only: true` with tmpfs; Deployer: writable for temporary clones, root-owned executable |
 | Symlink blocking | `disable_symlinks on` + code filter |
 | Path traversal protection | Input sanitization |
 | Git metadata and hidden paths | `.git` excluded from deployment; Nginx blocks hidden HTTP paths |
@@ -482,7 +482,7 @@ git push -u origin gh-pages
 |------|---------|
 | 非 root 容器 | UID/GID 1000 (`pagesuser`) |
 | 禁止提权 | `security_opt: no-new-privileges:true` |
-| 只读根文件系统 | `read_only: true` + tmpfs |
+| 根文件系统 | Nginx：`read_only: true` + tmpfs；Deployer：可写，用于存放临时克隆，执行文件归 root 所有 |
 | 阻止软链接 | `disable_symlinks on` + 代码过滤 |
 | 路径遍历防护 | 输入净化 |
 | Git 元数据与隐藏路径 | 部署排除 `.git`；Nginx 禁止 HTTP 访问隐藏路径 |

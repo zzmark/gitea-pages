@@ -21,9 +21,10 @@ Treat a failure of any gate in this document as a release blocker.
   Git metadata are rejected or stripped before publication. Nginx also blocks
   hidden paths and serves the publication volume read-only.
 - The Deployer has **no Docker socket or SSH key**. It has no published host
-  port, runs unprivileged with a read-only root filesystem and no Linux
-  capabilities, and can reach Gitea only through its egress network. Nginx is
-  the sole service that publishes a host port; it reaches Deployer only on the
+  port, runs unprivileged with a root-owned executable and no Linux
+  capabilities. Its root filesystem is writable so that temporary clones use the
+  container layer; Nginx keeps a read-only root filesystem. Deployer can reach
+  Gitea only through its egress network. Nginx is the sole service that publishes a host port; it reaches Deployer only on the
   private backend network.
 
 Organization hooks are enabled by default through the approved administrator
@@ -77,10 +78,11 @@ retiring the previous credential. A Gitea target or OAuth client change through
 
 1. Stop new deployments by stopping Deployer; keep Nginx running so existing
    static sites remain available.
-2. Measure the Pages volume and Deployer data volume, preserve logs, and remove
-   only confirmed temporary clone directories (`clone-work/` in the Deployer data
-   volume, cleared automatically at startup) or obsolete releases according to
-   retention policy. Do not delete live site roots as a first response.
+2. Measure the Pages volume, the Deployer data volume, and the container layer,
+   preserve logs, and remove only confirmed temporary clone directories
+   (`/var/cache/deployer/clone-work/` in the container, cleared at startup and
+   discarded with the container) or obsolete releases according to retention
+   policy. Do not delete live site roots as a first response.
 3. Increase capacity or lower `MAX_SITE_SIZE_MB`, `MAX_REPOSITORY_SIZE_MB`, and
    concurrency as needed, then verify free space and an atomic test deployment
    before restarting Deployer.
